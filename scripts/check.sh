@@ -47,6 +47,18 @@ if has '\.(ts|tsx|jsx|mjs|js)$' && has '(^|/)package\.json$'; then
     bad "有 JS/TS 代码，没有格式化工具"
   fi
 fi
+while IFS= read -r manifest; do
+  [[ -n "$manifest" ]] && grep -q '^\[package\]' "$manifest" || continue
+  command -v cargo >/dev/null || { info "没有安装 cargo，未检查 Rust 格式"; break; }
+  # -l prints only the names of files that differ. Nothing is written.
+  if unformatted="$(cargo fmt --manifest-path "$manifest" --check -- -l 2>/dev/null)"; then
+    ok "Rust 格式 $manifest"
+  elif [[ -n "$unformatted" ]]; then
+    bad "$manifest 有 $(sort -u <<<"$unformatted" | wc -l | tr -d ' ') 个 Rust 文件格式不一致"
+  else
+    info "$manifest 无法检查 Rust 格式，需手动运行 cargo fmt --check"
+  fi
+done < <(grep -E '(^|/)Cargo\.toml$' <<<"$files")
 if has '\.py$' && has '(^|/)pyproject\.toml$' && ! grep -qE 'ruff|black' pyproject.toml 2>/dev/null; then bad "Python 没有格式化工具"; fi
 if has '(^|/)([Tt]ests?|__tests__)/|[._-](test|spec)\.|(^|/)test_[^/]*\.py$|Tests\.swift$' || git grep -qE '#\[(cfg\()?test' -- '*.rs' 2>/dev/null; then
   ok "有测试"
@@ -96,6 +108,33 @@ if [[ -n "$hidden_work" ]]; then
   bad "构建目录里可能有手写文件或基线，删除前需确认（共 $(wc -l <<<"$hidden_work" | tr -d ' ') 个，最多列 5 个）："; list <<<"$hidden_work"
 fi
 
+echo "-- 版本"
+json_version() { sed -nE 's/^[[:space:]]*"version": *"([0-9][^"]*)".*/\1/p' "$1" 2>/dev/null | head -1; }
+cargo_version() { awk '/^\[/ { p = ($0 ~ /^\[package\]/) } p && /^version *= *"/ { gsub(/^[^"]*"|".*$/, ""); print; exit }' "$1" 2>/dev/null; }
+versions=""
+while IFS= read -r conf; do
+  [[ -n "$conf" ]] || continue
+  dir="$(dirname "$conf")"
+  places=""
+  count=0
+  for file in "$dir/Cargo.toml" "$conf" "$(dirname "$dir")/package.json"; do
+    [[ -f "$file" ]] || continue
+    case "$file" in *.toml) value="$(cargo_version "$file")" ;; *) value="$(json_version "$file")" ;; esac
+    if [[ -n "$value" ]]; then places+="${file#./} ${value}；"; count=$((count + 1)); versions+="$value"$'\n'; fi
+  done
+  if [[ "$count" -gt 1 ]]; then bad "版本号写在多处：${places%；}"; else ok "版本来源唯一：${places%；}"; fi
+done < <(grep -E '(^|/)tauri\.conf\.json$' <<<"$files")
+while IFS= read -r config; do
+  [[ -f "$config" ]] && versions+="$(sed -nE 's/.*MARKETING_VERSION *[:=] *"?([0-9][0-9.]*)"?.*/\1/p' "$config")"$'\n'
+done < <(grep -E '(^|/)project\.(pbxproj|ya?ml)$' <<<"$files")
+while IFS= read -r value; do
+  # Two-part versions such as 1.0 match too many unrelated numbers.
+  [[ "$value" == *.*.* ]] || continue
+  hard="$(git grep -nE "(^|[^0-9.])${value//./\\.}([^0-9.]|\$)" -- '*.rs' '*.swift' '*.ts' '*.tsx' '*.js' '*.go' \
+    ':!*[Tt]ests/*' ':!*.test.*' 2>/dev/null | cut -c1-140)"
+  if [[ -n "$hard" ]]; then bad "代码里可能写死了版本 ${value}，需核实："; list <<<"$hard"; fi
+done < <(sort -u <<<"$versions")
+
 echo "-- 产物"
 for dir in target src-tauri/target build DerivedData out release; do
   if [[ -d "$dir" ]] && git check-ignore -q "$dir"; then bad "中间产物不在 .build/：${dir}（$(du -sh "$dir" 2>/dev/null | cut -f1 | tr -d ' ')）"; fi
@@ -144,6 +183,17 @@ if [[ "$(uname)" == Darwin ]]; then
     /^path:/ { path = $0; sub(/^path: +/, "", path); sub(/ \(0x[0-9a-f]+\)$/, "", path) }
     /^identifier:/ { id = $2 }
     END { flush() }' | sort -u)"
+  if has '(^|/)tauri\.conf\.json$' && ! git grep -q --untracked '"signingIdentity"' -- '*tauri*.conf.json'; then
+    bad "Tauri 没有设置 signingIdentity，打出的 App 可能签名无效"
+  fi
+  while IFS= read -r app; do
+    [[ -z "$app" ]] || codesign --verify --deep --strict "$app" 2>/dev/null || bad "构建出的 App 签名无效：$app"
+  done < <(find .build target src-tauri/target -type d -name '*.app' -prune -print 2>/dev/null)
+  while IFS= read -r name; do
+    app="/Applications/$name.app"
+    # The installed copy may simply predate a fix, so this alone is not a project problem.
+    [[ -z "$name" || ! -d "$app" ]] || codesign --verify --deep --strict "$app" 2>/dev/null || info "已安装的 App 签名无效，不影响本机使用：$app"
+  done <<<"$names"
   if [[ -n "$registered" ]]; then bad "系统登记了 /Applications 以外的本项目 App 或同名 App，需核实："; list <<<"$registered"; fi
 fi
 

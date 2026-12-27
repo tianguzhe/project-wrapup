@@ -46,7 +46,7 @@ description: 项目收尾检查。功能做完后，检查项目是否规范并�
 | 项目 | 合格 |
 | --- | --- |
 | 格式化 | 有格式化配置，检查命令能通过。Swift 用 SwiftFormat 或 `swift-format`，二选一 |
-| 测试 | 有测试，且不读写用户的真实数据 |
+| 测试 | 有测试。自动化测试用自己的临时数据，结束后清理，不读写用户的真实数据 |
 | `.build/` | 只放中间构建文件和未打包的测试版 `.app`，全部由命令生成。手写文件、样本、标准结果出现在这里就是放错了 |
 | `dist/` | 只放最终发布包和校验和，不放 `.app` 和前端中间产物 |
 | 文件名 | `名称-版本-系统-架构.扩展名`，附 `SHA256SUMS` |
@@ -57,7 +57,7 @@ description: 项目收尾检查。功能做完后，检查项目是否规范并�
 
 纯脚本、配置或文档仓库只检查适用的项，不要求 `Makefile` 或打包。
 
-有 GitHub Actions 时，按 [references/github-actions.md](references/github-actions.md) 检查。macOS App 另外按 [references/macos.md](references/macos.md) 检查。
+有 GitHub Actions 时，按 [references/github-actions.md](references/github-actions.md) 检查。macOS App 另外按 [references/macos.md](references/macos.md) 检查，Tauri 项目另外按 [references/tauri.md](references/tauri.md) 检查。
 
 ## 报告格式
 
@@ -137,6 +137,7 @@ description: 项目收尾检查。功能做完后，检查项目是否规范并�
 
 - 只补缺的，不重写能用的脚本。已有 `build.sh` 时，`Makefile` 调用它。
 - 不更换已有的格式化工具。首次加入格式化时，先说明会改动多少文件，让用户决定是否全量格式化。
+- 首次全量格式化单独提交，不和其他改动混在一起。提交前重跑测试，并对比格式化前后的构建产物；有差异时逐处看清，确认行为没变。
 - 移动产物目录时，同步修改脚本、CI、README 和 `.gitignore`。
 - 打包到 `dist/` 为止，不增加安装命令。
-- 常用设置：Xcode 用 `-derivedDataPath .build/DerivedData`；Cargo 用 `build.target-dir = ".build/cargo"`；Tauri 的 Vite `outDir` 和 `frontendDist` 都指向 `.build/web`。
+- 常用设置：Xcode 用 `-derivedDataPath .build/DerivedData`；Cargo 用 `build.target-dir = ".build/cargo"`；Tauri 见 [references/tauri.md](references/tauri.md)。

@@ -6,6 +6,7 @@
 | --- | --- |
 | 多余的 App | 普通目录里没有构建出的 `.app`；系统登记里只有 `/Applications` 的正式版 |
 | 开发版 | 与正式版共用 Bundle ID、名称和数据目录，便于管理。不算问题，不建议分开 |
+| 自动化测试 | 使用独立的临时数据，不碰正式版和开发版共用的数据目录、钥匙串和 socket |
 | 工程（仅 Xcode） | 用 XcodeGen 时，重新生成 `.xcodeproj` 没有差异 |
 | 架构 | `lipo -archs` 的结果与文件名一致，内嵌可执行文件也要检查 |
 | 签名 | `codesign --verify --deep --strict` 通过 |
