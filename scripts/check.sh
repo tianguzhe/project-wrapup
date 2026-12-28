@@ -35,13 +35,13 @@ else
   bad "没有 Makefile"
 fi
 
-echo "-- 格式化与测试"
+echo "-- 格式化"
 if has '\.swift$'; then
   if has '(^|/)\.swift-?format$'; then ok "Swift 格式化配置"; else bad "有 Swift 代码，没有 .swiftformat 或 .swift-format"; fi
 fi
 if has '\.(ts|tsx|jsx|mjs|js)$' && has '(^|/)package\.json$'; then
   if has '(^|/)(\.prettierrc.*|prettier\.config\..*|biome\.jsonc?|\.oxfmtrc.*|dprint\.json)$' ||
-    grep -qE '"(prettier|@biomejs/biome|oxfmt|dprint)"' package.json 2>/dev/null; then
+    git grep -qE --untracked '"(prettier|@biomejs/biome|oxfmt|dprint)"' -- ':(glob)**/package.json' 2>/dev/null; then
     ok "JS/TS 格式化工具"
   else
     bad "有 JS/TS 代码，没有格式化工具"
@@ -59,20 +59,49 @@ while IFS= read -r manifest; do
     info "$manifest 无法检查 Rust 格式，需手动运行 cargo fmt --check"
   fi
 done < <(grep -E '(^|/)Cargo\.toml$' <<<"$files")
-if has '\.py$' && has '(^|/)pyproject\.toml$' && ! grep -qE 'ruff|black' pyproject.toml 2>/dev/null; then bad "Python 没有格式化工具"; fi
-if has '(^|/)([Tt]ests?|__tests__)/|[._-](test|spec)\.|(^|/)test_[^/]*\.py$|Tests\.swift$' || git grep -qE '#\[(cfg\()?test' -- '*.rs' 2>/dev/null; then
-  ok "有测试"
-else
-  bad "没有找到测试"
-fi
+if has '\.py$' && has '(^|/)pyproject\.toml$' && ! has '(^|/)\.?ruff\.toml$' && ! git grep -qE --untracked 'ruff|black' -- ':(glob)**/pyproject.toml' 2>/dev/null; then bad "Python 没有格式化工具"; fi
 
-echo "-- Git"
+echo "-- 目录"
 for dir in .build dist; do
   if git check-ignore -q "$dir/x"; then ok "已忽略 $dir/"; else bad ".gitignore 没有忽略 $dir/"; fi
 done
 tracked="$(git ls-files | grep -E '(^|/)(\.build|dist|target|node_modules|DerivedData|xcuserdata)/|(^|/)\.DS_Store$')"
 if [[ -n "$tracked" ]]; then bad "提交了构建产物或本机文件："; list <<<"$tracked"; fi
+for dir in target src-tauri/target build DerivedData out release; do
+  if [[ -d "$dir" ]] && git check-ignore -q "$dir"; then bad "中间产物不在 .build/：${dir}（$(du -sh "$dir" 2>/dev/null | cut -f1 | tr -d ' ')）"; fi
+done
+tauri_frontend_dist=""
+while IFS= read -r tauri_conf; do
+  [[ -f "$tauri_conf" ]] || continue
+  frontend_dist="$(sed -nE 's/.*"frontendDist"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$tauri_conf" | head -1)"
+  if [[ "$frontend_dist" == "../dist" || "$frontend_dist" == "dist" ]]; then
+    tauri_frontend_dist="$tauri_conf"
+    bad "Tauri 前端输出配置为 dist/，建议改为 .build/web（配置：${tauri_frontend_dist}）"
+    break
+  fi
+done < <(grep -E '(^|/)tauri[^/]*\.conf\.json$' <<<"$files")
+if [[ -d dist ]]; then
+  release_files='\.(zip|dmg|pkg|exe|msi|tar\.gz|tgz|whl|rpm|AppImage|deb)$'
+  strange="$(find dist -mindepth 1 -maxdepth 1 | grep -vE "$release_files|/SHA256SUMS[^/]*\$|\.sha256\$|/\.DS_Store\$")"
+  if [[ -n "$strange" ]]; then
+    if [[ -z "$tauri_frontend_dist" ]]; then
+      bad "dist/ 中有非发布文件："
+    fi
+    list <<<"$strange"
+  fi
+  packages="$(find dist -maxdepth 1 -type f | grep -E "$release_files")"
+  if [[ -n "$packages" ]]; then
+    unnamed="$(grep -vE '[0-9]+\.[0-9]+' <<<"$packages")"
+    if [[ -n "$unnamed" ]]; then bad "发布文件名没有版本号："; list <<<"$unnamed"; fi
+    [[ -n "$(find dist -maxdepth 1 \( -name 'SHA256SUMS*' -o -name '*.sha256' \))" ]] || bad "dist/ 没有校验和"
+  fi
+else
+  info "没有 dist/，还没打过包"
+fi
+
+echo "-- 版本与锁文件"
 while IFS= read -r manifest; do
+  manifest_dir="$(dirname "$manifest")"
   dir="$(dirname "$manifest")"
   case "$(basename "$manifest")" in
     Cargo.toml) locks="Cargo.lock" ;;
@@ -89,74 +118,105 @@ while IFS= read -r manifest; do
     [[ "$dir" != . ]] || break
     dir="$(dirname "$dir")"
   done
-  if [[ -n "$found" ]]; then ok "锁文件 $found"; else bad "$manifest 没有提交锁文件"; fi
+  if [[ -n "$found" ]]; then
+    ok "锁文件 $found"
+  else
+    bad "$manifest 没有提交锁文件"
+    check_dir="$manifest_dir"
+    while :; do
+      ignored=""
+      for lock in $locks; do
+        if git check-ignore -q "$check_dir/$lock"; then ignored="$check_dir/$lock"; break; fi
+      done
+      if [[ -n "$ignored" ]]; then
+        bad "$ignored 被 .gitignore 忽略，无法提交锁文件"
+        break
+      fi
+      [[ "$check_dir" != . ]] || break
+      check_dir="$(dirname "$check_dir")"
+    done
+  fi
 done < <(grep -E '(^|/)(Cargo\.toml|package\.json|pyproject\.toml)$' <<<"$files")
-
-# Samples and baselines are easy to forget: neither committed nor ignored.
-loose_dirs="$(git ls-files --others --exclude-standard --directory --no-empty-directory | grep '/$')"
-if [[ -n "$loose_dirs" ]]; then bad "目录既没提交也没忽略，需确认用途："; list <<<"$loose_dirs"; fi
-# Skip directories owned by build tools, whose sources and assets are generated or downloaded.
-hidden_work="$(find .build target src-tauri/target -maxdepth 5 \
-  -type d \( -name 'DerivedData*' -o -name '*.app' -o -name node_modules -o -name debug -o -name release -o -name '*-apple-*' -o -name '*-linux-*' -o -name '*-windows-*' \
-    -o -path .build/cargo -o -path .build/web -o -path .build/checkouts -o -path .build/repositories -o -path .build/artifacts -o -path .build/plugins -o -path .build/index-build \
-    -o -path '*target/doc' -o -path '*target/package' -o -path '*target/criterion' \) -prune \
-  -o -type f ! -name '.*' ! -path .build/workspace-state.json ! -path .build/debug.yaml ! -path .build/release.yaml \
-  \( -name '*.swift' -o -name '*.rs' -o -name '*.go' -o -name '*.py' -o -name '*.sh' -o -name '*.js' -o -name '*.mjs' -o -name '*.ts' \
-    -o -name '*.patch' -o -name '*.diff' -o -name '*.md' -o -name '*.txt' -o -name '*.json' -o -name '*.csv' -o -name '*.yml' -o -name '*.yaml' -o -name '*.toml' \
-    -o -name '*.png' -o -name '*.jpg' -o -name '*.jpeg' -o -name '*.heic' -o -name '*.webp' -o -name '*.svg' -o -name '*.pdf' \) -print 2>/dev/null)"
-if [[ -n "$hidden_work" ]]; then
-  bad "构建目录里可能有手写文件或基线，删除前需确认（共 $(wc -l <<<"$hidden_work" | tr -d ' ') 个，最多列 5 个）："; list <<<"$hidden_work"
-fi
-
-echo "-- 版本"
 json_version() { sed -nE 's/^[[:space:]]*"version": *"([0-9][^"]*)".*/\1/p' "$1" 2>/dev/null | head -1; }
-cargo_version() { awk '/^\[/ { p = ($0 ~ /^\[package\]/) } p && /^version *= *"/ { gsub(/^[^"]*"|".*$/, ""); print; exit }' "$1" 2>/dev/null; }
+toml_version() { awk '/^\[/ { p = ($0 ~ /^\[(package|workspace\.package|project)\]/) } p && /^version *= *"/ { gsub(/^[^"]*"|".*$/, ""); print; exit }' "$1" 2>/dev/null; }
+read_version() { case "$1" in *.toml) toml_version "$1" ;; *) json_version "$1" ;; esac; }
+xcode_version() { sed -nE 's/.*MARKETING_VERSION *[:=] *"?([0-9][0-9.]*)"?.*/\1/p' "$1" | sort -u; }
+# A crate with "version.workspace = true" takes its version from the nearest workspace root.
+version_file() {
+  local dir="$1"
+  if grep -qE '^version(\.workspace *=| *= *\{ *workspace *=) *true' "$dir/Cargo.toml" 2>/dev/null; then
+    while [[ "$dir" != . ]]; do
+      dir="$(dirname "$dir")"
+      if grep -q '^\[workspace\.package\]' "$dir/Cargo.toml" 2>/dev/null; then break; fi
+    done
+  fi
+  echo "$dir/Cargo.toml"
+}
 versions=""
+seen=""
 while IFS= read -r conf; do
   [[ -n "$conf" ]] || continue
   dir="$(dirname "$conf")"
   places=""
   count=0
-  for file in "$dir/Cargo.toml" "$conf" "$(dirname "$dir")/package.json"; do
+  for file in "$(version_file "$dir")" "$conf" "$(dirname "$dir")/package.json"; do
     [[ -f "$file" ]] || continue
-    case "$file" in *.toml) value="$(cargo_version "$file")" ;; *) value="$(json_version "$file")" ;; esac
-    if [[ -n "$value" ]]; then places+="${file#./} ${value}；"; count=$((count + 1)); versions+="$value"$'\n'; fi
+    value="$(read_version "$file")"
+    if [[ -n "$value" ]]; then places+="${file#./} ${value}；"; count=$((count + 1)); versions+="$value"$'\n'; seen+="${file#./}"$'\n'; fi
   done
-  if [[ "$count" -gt 1 ]]; then bad "版本号写在多处：${places%；}"; else ok "版本来源唯一：${places%；}"; fi
+  if [[ "$count" -gt 1 ]]; then
+    bad "版本号写在多处：${places%；}"
+  elif [[ "$count" == 1 ]]; then
+    ok "版本来源唯一：${places%；}"
+  else
+    bad "没有读到 Tauri 的版本号，需核实：$conf"
+  fi
 done < <(grep -E '(^|/)tauri\.conf\.json$' <<<"$files")
-while IFS= read -r config; do
-  [[ -f "$config" ]] && versions+="$(sed -nE 's/.*MARKETING_VERSION *[:=] *"?([0-9][0-9.]*)"?.*/\1/p' "$config")"$'\n'
-done < <(grep -E '(^|/)project\.(pbxproj|ya?ml)$' <<<"$files")
+# Packages in one repository may be released separately, so several versions are a fact to review, not a problem.
+sources=""
+while IFS= read -r manifest; do
+  [[ -f "$manifest" ]] && ! grep -qxF -- "$manifest" <<<"$seen" || continue
+  # XcodeGen's project.pbxproj is generated from project.yml. Treat the YAML
+  # as the manual version source and leave the generated file for consistency checks.
+  if [[ "$(basename "$manifest")" == project.pbxproj ]] &&
+    { [[ -f "$(dirname "$manifest")/project.yml" ]] || [[ -f "$(dirname "$manifest")/project.yaml" ]] ||
+      [[ -f "$(dirname "$(dirname "$manifest")")/project.yml" ]] ||
+      [[ -f "$(dirname "$(dirname "$manifest")")/project.yaml" ]]; }; then
+    project_dir="$(dirname "$manifest")"
+    project_yml="$project_dir/project.yml"
+    [[ -f "$project_yml" ]] || project_yml="$project_dir/project.yaml"
+    [[ -f "$project_yml" ]] || project_yml="$(dirname "$project_dir")/project.yml"
+    [[ -f "$project_yml" ]] || project_yml="$(dirname "$project_dir")/project.yaml"
+    generated_version="$(xcode_version "$manifest")"
+    source_version="$(xcode_version "$project_yml")"
+    if [[ -n "$generated_version" && -n "$source_version" && "$generated_version" != "$source_version" ]]; then
+      bad "XcodeGen 版本不一致：$project_yml ${source_version}；$manifest ${generated_version}"
+    fi
+    continue
+  fi
+  case "$manifest" in
+    *.pbxproj | *.yml | *.yaml) values="$(xcode_version "$manifest")" ;;
+    *) values="$(read_version "$manifest")" ;;
+  esac
+  while IFS= read -r value; do
+    if [[ -n "$value" ]]; then sources+="$manifest $value"$'\n'; versions+="$value"$'\n'; fi
+  done <<<"$values"
+done < <(grep -E '(^|/)(Cargo\.toml|package\.json|pyproject\.toml|project\.(pbxproj|ya?ml))$' <<<"$files")
+if [[ -n "$sources" ]]; then
+  info "共 $(grep -c . <<<"$sources") 处版本号，最多列 5 处，需核实是否只有一个来源或各自独立发布："; list <<<"${sources%$'\n'}"
+elif [[ -z "$versions" ]]; then
+  info "没有读到版本号（例如 Go 项目用 Git 标签），需人工核对"
+fi
 while IFS= read -r value; do
   # Two-part versions such as 1.0 match too many unrelated numbers.
   [[ "$value" == *.*.* ]] || continue
-  hard="$(git grep -nE "(^|[^0-9.])${value//./\\.}([^0-9.]|\$)" -- '*.rs' '*.swift' '*.ts' '*.tsx' '*.js' '*.go' \
+  hard="$(git grep -nE "(^|[^0-9.])${value//./\\.}([^0-9.]|\$)" -- '*.rs' '*.swift' '*.ts' '*.tsx' '*.js' '*.go' '*.py' \
     ':!*[Tt]ests/*' ':!*.test.*' 2>/dev/null | cut -c1-140)"
   if [[ -n "$hard" ]]; then bad "代码里可能写死了版本 ${value}，需核实："; list <<<"$hard"; fi
 done < <(sort -u <<<"$versions")
 
-echo "-- 产物"
-for dir in target src-tauri/target build DerivedData out release; do
-  if [[ -d "$dir" ]] && git check-ignore -q "$dir"; then bad "中间产物不在 .build/：${dir}（$(du -sh "$dir" 2>/dev/null | cut -f1 | tr -d ' ')）"; fi
-done
-extra="$(find .build -maxdepth 1 -type d -name 'DerivedData?*' 2>/dev/null)"
-if [[ -n "$extra" ]]; then bad "多余的构建目录："; list <<<"$extra"; fi
-if [[ -d dist ]]; then
-  strange="$(find dist -mindepth 1 -maxdepth 1 ! -name '*.zip' ! -name '*.dmg' ! -name '*.exe' ! -name '*.msi' ! -name '*.tar.gz' \
-    ! -name '*.AppImage' ! -name '*.deb' ! -name 'SHA256SUMS*' ! -name '*.sha256' ! -name .DS_Store)"
-  if [[ -n "$strange" ]]; then bad "dist/ 中有非发布文件："; list <<<"$strange"; fi
-  packages="$(find dist -maxdepth 1 -type f \( -name '*.zip' -o -name '*.dmg' -o -name '*.exe' -o -name '*.msi' -o -name '*.tar.gz' \
-    -o -name '*.AppImage' -o -name '*.deb' \))"
-  if [[ -n "$packages" ]]; then
-    unnamed="$(grep -vE '[0-9]+\.[0-9]+' <<<"$packages")"
-    if [[ -n "$unnamed" ]]; then bad "发布文件名没有版本号："; list <<<"$unnamed"; fi
-    [[ -n "$(find dist -maxdepth 1 \( -name 'SHA256SUMS*' -o -name '*.sha256' \))" ]] || bad "dist/ 没有校验和"
-  fi
-else
-  info "没有 dist/，还没打过包"
-fi
-
 if [[ "$(uname)" == Darwin ]]; then
+  echo "-- 重复 App 与签名"
   apps="$(find . -name node_modules -prune -o -type d -name '.?*' -prune -o -type d -name '*.app' -print -prune 2>/dev/null)"
   if [[ -n "$apps" ]]; then bad "普通目录里有 App，Spotlight 会搜到："; list <<<"$apps"; fi
   lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
@@ -245,12 +305,9 @@ while IFS= read -r flow; do
   grep -qE '^permissions:' "$flow" || issues+="没有默认权限；"
   while IFS= read -r issue; do [[ -z "$issue" ]] || issues+="${issue}；"; done < <(scan_flow "$flow")
   if grep -qE '^[^#]*(ubuntu|macos|windows)-latest' "$flow"; then issues+="runner 用了 latest；"; fi
-  if grep -q 'pull_request_target' "$flow"; then issues+="用了 pull_request_target，需核对安全；"; fi
+  if grep -qE '^[^#]*pull_request_target' "$flow"; then issues+="用了 pull_request_target，需核对安全；"; fi
   if grep -qE '^ *permissions: *write-all' "$flow"; then issues+="权限为 write-all；"; fi
-  loose="$(grep -E '^[^#]*uses:' "$flow" | grep -cvE 'uses: *\./|@[0-9a-f]{40}')"
+  loose="$(grep -E '^[^#]*uses:' "$flow" | grep -cvE 'uses: *\./|@([0-9a-f]{40}|sha256:[0-9a-f]{64})')"
   [[ "$loose" == 0 ]] || issues+="$loose 个 action 没有固定到 SHA；"
   if [[ -n "$issues" ]]; then bad "${flow}：${issues%；}"; else info "${flow}：未发现明显问题，仍需人工核对"; fi
 done <<<"$flows"
-
-echo "-- 说明"
-if has '^README(\.[A-Za-z.-]+)?$'; then ok "有 README"; else bad "没有 README"; fi

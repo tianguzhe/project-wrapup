@@ -1,72 +1,133 @@
 ---
 name: project-wrapup
-description: 项目收尾检查。功能做完后，检查项目是否规范并修复，包括有没有 Makefile、格式化配置、测试、锁文件，构建产物和发布包的位置是否正确，GitHub Actions 是否规范，系统里有没有多出同名 App。用户说收尾、检查规范、整理项目、准备发布时使用。
+description: 项目收尾检查。用同一套模板统一项目的目录分类、make 命令、格式化、打包和 GitHub Actions，并检查版本号、锁文件、签名，以及系统里有没有多出同名 App。用户说收尾、检查规范、整理项目、统一目录、准备打包时使用。
 ---
 
 # 项目收尾检查
 
-**检查和修改分两次进行。** 第一次只检查，给出清单后停下。用户看过并选定后，才开始修改。业务代码不在范围内。
+**检查和修改分两次进行。** 第一次只给清单，用户选定后才修改。业务代码不在范围内，用户选定的双语修复除外。
 
 ## 流程
 
-1. **读项目说明**：README、AGENTS.md、CLAUDE.md。项目写明的约定优先，不算不规范。
-2. **运行只读检查**：`bash <本 skill 目录>/scripts/check.sh <项目目录>`。不是 Git 仓库时脚本会退出：在清单里写明，跳过 Git 项，其余按下面的标准人工检查。
-3. **逐条核实**：脚本只看文件，会误报。例如 npm 库的 `dist/` 放 JS 文件是正常的。打开相关文件确认后再列入报告。脚本也会漏报：`[通过]` 和没有输出都不等于合格，CI、权限和待删除目录必须逐个打开确认。
-4. **实际运行**已有的检查、测试和打包命令，在临时副本里进行，不影响项目目录。不启动 App；会操作真实系统、耗时很长或需要密钥的也不运行，写进清单。macOS 上打包过的副本，按 [references/macos.md](references/macos.md) 先注销里面的 App，再删除副本；命令失败也要清理。
-5. **给出清单并停下**，格式见下。没有问题就直接说合格，不凑数。
+1. 读 README、AGENTS.md、CLAUDE.md。项目写明的约定优先。
+2. 运行只读检查：`bash <本 skill 目录>/scripts/check.sh <项目目录>`。
+3. 打开相关文件逐条核实，脚本会误报和漏报。例如 npm 库的 `dist/` 放 JS 文件是正常的。
+4. 在临时副本里运行已有的 `make lint`、`make test`、`make package`。没有 Makefile 时，按 README 和现有脚本运行等价的只读检查、测试和打包命令，同时把缺少 Makefile 列入清单。不启动 App；需要密钥或会操作真实系统的不运行，写进清单。结束后不论成败，先注销副本里的 App（见“重复 App”），再删除副本。
+5. 给出清单并停下。没有问题就直接说合格。
+6. 用户选定编号后，只修选中的项。缺少 `Makefile` 或 workflow 时从模板复制，不重新写。删除文件前列出具体路径，单独确认。
+7. 重跑检查，报告前后对比。不自动提交、推送或安装。
 
-到这里结束本轮。即使用户一开始说“按规范弄一下”，也先给清单，不修改、移动或删除项目里的任何文件。
+## 目录
 
-用户选定编号后：
+| 目录 | 放什么 | 提交 |
+| --- | --- | --- |
+| `.build/` | 所有中间构建文件和未打包的 `.app`，全部由命令生成 | 否 |
+| `dist/` | 只放最终发布包和 `SHA256SUMS` | 否 |
+| `scripts/` | 构建、打包等脚本，沿用已有的大小写 | 是 |
+| 测试目录 | 测试、样本和标准结果，目录名沿用语言习惯 | 是 |
 
-6. **只修选中的项**。删除文件前，列出具体路径并单独确认。
-7. **重跑**第 2、4 步，报告前后对比。不自动提交、推送或安装。
+移动目录时，同步修改脚本、CI、README 和 `.gitignore`。
 
-## 统一命令
+`.build/`、`target/` 等目录不整个删除，逐个子目录判断：当前命令还在用的缓存保留；不再使用的旧缓存列为待删除；手写的脚本、笔记、样本先问用户。
 
-最重要的一条：用户不需要记住每个项目用 npm、cargo 还是 Xcode。所有要构建的项目都有 `Makefile`，命令名称和含义一致。缺少时列为“必须修”。
+## 命令
+
+所有要构建的项目都有 `Makefile`，命令名称和含义一致。它只调用已有的脚本和工具，不重写构建逻辑。README 和 CI 也只用这些命令。
 
 | 命令 | 含义 | Xcode | Tauri | Cargo | Go | npm / bun |
 | --- | --- | --- | --- | --- | --- | --- |
-| `make` | 列出可用命令和说明 | | | | | |
-| `make run`（可选） | 启动开发版 | 构建 Debug 并启动 | `npm run tauri dev` | `cargo run` | `go run` | `dev` 脚本 |
+| `make` | 列出可用命令 | | | | | |
 | `make lint` | 只检查，不改文件 | SwiftFormat 或 `swift-format` | 前端检查、`cargo fmt --check`、`clippy` | `cargo fmt --check`、`clippy` | `gofmt -l`、`go vet` | 格式、lint、类型检查 |
 | `make test` | 运行测试 | `xcodebuild test` | 前端测试、`cargo test` | `cargo test` | `go test ./...` | `test` 脚本 |
-| `make package` | 发布包放进 `dist/` | 构建 Release 并压缩 | `tauri build` 后移入 `dist/` | 构建 Release 并压缩 | 构建并压缩 | 按发布方式 |
+| `make package` | 发布包放进 `dist/` | 构建 Release 并压缩 | `tauri build` 后复制安装包 | 构建 Release 并压缩 | 构建并压缩 | 按发布方式 |
 | `make clean` | 删除构建产物 | | | | | |
 
-- 表中是底层命令的参考，以项目实际使用的为准。
-- `Makefile` 只调用已有的脚本和工具，不重写构建逻辑。
-- `run` 可选，没有不算问题，不主动建议添加。用户通过 `make package` 打出的包查看效果。
-- 不适用的命令不写。项目可以增加自己的命令，也要出现在 `make` 的列表里。
-- README 和 CI 只写 `make` 命令，底层命令只留在 `Makefile` 或脚本里。
 
-## 标准
 
-| 项目 | 合格 |
-| --- | --- |
-| 格式化 | 有格式化配置，检查命令能通过。Swift 用 SwiftFormat 或 `swift-format`，二选一 |
-| 测试 | 有测试。自动化测试用自己的临时数据，结束后清理，不读写用户的真实数据 |
-| `.build/` | 只放中间构建文件和未打包的测试版 `.app`，全部由命令生成。手写文件、样本、标准结果出现在这里就是放错了 |
-| `dist/` | 只放最终发布包和校验和，不放 `.app` 和前端中间产物 |
-| 文件名 | `名称-版本-系统-架构.扩展名`，附 `SHA256SUMS` |
-| Git | 忽略 `.build/`、`dist/`，没有提交构建产物，已提交锁文件 |
-| 版本 | 只有一个人工修改的来源，各处一致 |
-| CI | 检查、测试通过后才能发布，权限最小，调用同一套 `make` 命令 |
-| README | 写明用途、怎么构建、怎么打包、这个项目的特殊要求 |
+缺少时按项目类型复制模板，只改项目名和标了“按需改”的地方：
 
-纯脚本、配置或文档仓库只检查适用的项，不要求 `Makefile` 或打包。
+- macOS（Xcode）：[templates/macos/Makefile](templates/macos/Makefile)
+- Rust 命令行工具：[templates/rust/Makefile](templates/rust/Makefile)
+- Tauri：[templates/tauri/Makefile](templates/tauri/Makefile)
+- 其他项目：复制 Rust 那份，按上表换成对应的底层命令。GPUI 等 Rust 写的 macOS App，打包和注销部分参照 macOS 那份。
 
-有 GitHub Actions 时，按 [references/github-actions.md](references/github-actions.md) 检查。macOS App 另外按 [references/macos.md](references/macos.md) 检查，Tauri 项目另外按 [references/tauri.md](references/tauri.md) 检查。
+不适用的命令不写。纯脚本、配置或文档仓库不要求 `Makefile` 和打包。
 
-## 报告格式
+### GPUI
 
-按优先级分组，编号跨组连续，没有内容的组省略。不用表格：终端较窄，长路径会把表格挤乱。
+GPUI 项目不能直接按 Rust 命令行工具处理。检查时还要确认：
+
+- README 和 CI 写清楚支持的系统与架构，发布文件名包含系统和架构。
+- macOS 使用 `MACOSX_DEPLOYMENT_TARGET`，需要 `.app` 时只把它放在 `.build/`，结束时注销。
+- Windows 的 shader 编译器、Linux 的系统库等原生依赖写在 CI 中，并固定 runner 版本。
+- 跨平台项目不能使用只适用于 macOS 的 `ditto`、`codesign` 或 `lsregister` 作为通用打包步骤。
+- `target/` 要通过 `.cargo/config.toml` 迁移到 `.build/cargo`，但不要把跨平台的压缩格式强行套用到所有系统。
+
+## 格式化
+
+- 每种语言有一个格式化工具和配置，`make lint` 能通过。已有的工具不更换。
+- 首次加入时，先说明会改动多少文件，由用户决定是否全量格式化。全量格式化单独提交。
+
+## 打包
+
+- 文件名：`名称-版本-系统-架构.扩展名`，附 `SHA256SUMS`。打包到 `dist/` 为止，不增加安装命令。
+- **Xcode**：用 `-derivedDataPath .build/DerivedData`。压缩用 `ditto -c -k --sequesterRsrc --keepParent`，保留签名。
+- **Cargo、Tauri**：在 `.cargo/config.toml` 的 `[build]` 下写 `target-dir = ".build/cargo"`。
+- **Tauri**：前端输出到 `.build/web`，安装包从 `.build/cargo/release/bundle/` 复制到 `dist/`。`bundle.macOS.signingIdentity` 自用填 `"-"`，不设置时别人下载后可能提示“已损坏”。在临时副本里打包时设置 `CI=true`，避免弹出 Finder 窗口。
+
+## 版本与锁文件
+
+- 版本号只有一个人工修改的来源，其他地方读取它。Tauri 只写在 `Cargo.toml`，删掉 `tauri.conf.json` 里的 `version`。
+- 锁文件都要提交，包括 App 的 `Cargo.lock`。依赖按锁文件安装，如 `npm ci`、`cargo --locked`。
+- 如果 `.gitignore` 忽略了应提交的锁文件，清单要同时列出忽略规则的位置。
+
+## 签名
+
+- 打包后解压或挂载发布包，对里面的 App 运行 `codesign --verify --deep --strict`，不能只看构建目录。
+- 自用可以用临时签名（`-`）。公开分发才需要 Developer ID 签名和公证，没有证书时如实说明，不算自用项目的问题。
+
+## GitHub Actions
+
+所有项目用同一份 [templates/ci.yml](templates/ci.yml)：检查、测试、打包，推送 `v*` 标签时发布刚才测过的文件。
+
+- 没有 workflow 时复制模板。已有时与模板逐项对比，只允许运行系统、安装工具的步骤和主分支名不同，其他差异列入清单。
+- 项目特有的 workflow（如定时更新数据）保留，但同样要求最小权限、超时、固定 SHA。
+- 用 `uvx --from actionlint-py actionlint` 检查语法，用 `gh run list -L 5` 看最近结果。推送并运行成功前，不说 CI 已通过。
+- 更新 action 版本时，从官方仓库查 SHA，先改模板，再改项目。
+- 需要发布的项目，发布任务必须只在 `v*` 标签运行，依赖刚刚通过检查、测试和打包的任务，并上传同一批产物。没有标签发布或重新构建未测试产物时列入清单。
+
+## 重复 App
+
+系统里只应有 `/Applications` 的正式版。Spotlight 会收录普通目录里的 `.app`，Launch Services 还会登记隐藏目录里构建的 `.app`。
+
+- 构建出的 `.app` 只放在 `.build/`，`dist/` 只留压缩包或安装包。
+- 构建脚本结束时和 `make clean` 删除目录前，都要注销 `.build/` 里的 `.app`：
+
+```bash
+lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+find "$PWD/.build" -type d -name '*.app' -prune -exec "$lsregister" -u {} \;
+```
+
+- 删除多余的 App 前，先确认 `/Applications` 里有可用的版本。
+
+## 双语
+
+有界面的应用跟随系统语言：语言代码以 `zh` 开头就显示简体中文，其他显示英语，不做应用内切换。原生 macOS App 由系统匹配，要提供 `en`、`zh-Hans`、`zh-Hant` 三份资源（`zh-Hant` 可用同一份简体中文），开发语言设为 `en`。
+
+补双语要改界面代码，在清单里单独列一项。
+
+## 生成文件与版本来源
+
+- XcodeGen 项目通常以 `project.yml` 为人工来源，`project.pbxproj` 是生成文件。两者版本一致时不重复列为问题，但要确认生成命令会覆盖旧文件。
+- Tauri 的版本来源固定为 `Cargo.toml`。`tauri.conf.json` 和 `package.json` 中的重复版本应删除，改为从 Cargo 版本读取。
+- 检查脚本无法可靠判断生成关系时，使用“需核实”，不要直接认定为重复人工来源。
+
+## 清单格式
+
+编号跨组连续，没有内容的组省略。标题写问题，下一行写位置和修法。不用表格，终端里容易挤乱。
 
 ```markdown
 ## <项目名> 收尾清单
-
-**<能否发布，一句话>**
 
 ### 🔴 必须修
 
@@ -75,8 +136,8 @@ description: 项目收尾检查。功能做完后，检查项目是否规范并�
 
 ### 🟡 建议修
 
-**2. CI 任务没有超时**
-在 `ci.yml` 里加 `timeout-minutes`。
+**2. 发布文件名没有版本号**
+在 `scripts/package.sh` 里改成 `App-1.2.0-macos-arm64.zip`。
 
 ### 🗑️ 待删除
 
@@ -85,59 +146,12 @@ description: 项目收尾检查。功能做完后，检查项目是否规范并�
 
 ### 🟢 已检查
 
-- **合格**：<逗号分隔，一行写完>
-- **已运行**：<命令和结果>
+- **合格**：<一行写完>
 - **没验证**：<项目和原因，没有就省略>
-- **不适用**：<项目和原因，没有就省略>
 
-回复编号即可，例如“1、3”；“全部红色”也可以。
+回复编号即可，例如“1、3”。
 ```
 
-| 标记 | 含义 |
-| --- | --- |
-| 🔴 必须修 | 没有统一命令，影响构建、发布或安全，或者会让系统出现多个 App |
-| 🟡 建议修 | 不影响结果，只是不统一或尚未验证 |
-| 🗑️ 待删除 | 需要删除文件，选中后还要确认具体路径 |
-| ⚠️ 你来定 | 不能重新生成或用途不明，先问用户 |
-| 🟢 已合格 | 不用处理 |
-
-- 标题只写问题，下一行写位置和修法，最多两句。影响或风险不明显时才多写一句。
-- 颜色旁边始终带文字，不只靠颜色区分。
-
-## 判断构建目录能不能删
-
-不整个删除 `.build/`，逐个子目录判断。依据是当前脚本和 CI 写入哪些路径，以及最近一次构建后哪些目录的修改时间有变化，不凭目录名猜。
-
-| 类别 | 判断 | 处理 |
-| --- | --- | --- |
-| 在用的缓存 | 当前命令会读写 | 保留，不列入清单。删了下次构建变慢 |
-| 旧缓存 | 工具生成，当前命令已不使用 | 🗑️ 待删除，写明路径和大小 |
-| 手写文件 | 脚本、补丁、笔记、基线等，不能重新生成 | ⚠️ 你来定，单独一行，列出文件名。还有用的移到正式目录，没用的再删 |
-
-同样的方法也用于 `target/`、`DerivedData*` 等目录。
-
-## 测试与回归文件
-
-测试样本、标准结果和性能对比数据不是构建产物，不放进 `.build/`、`dist/` 或 `target/`，也不列为待删除。
-
-| 类型 | 例子 | 放在哪里 | 提交 |
-| --- | --- | --- | --- |
-| 测试样本 | 待压缩的图片、特殊格式文件 | 项目测试目录下的 `Fixtures/` | 是 |
-| 标准结果 | 用来对比的截图、输出、体积或耗时上限 | 测试目录下的 `Baselines/` | 是 |
-| 大型样本集 | 几十 MB 以上的图片库 | 项目约定的目录，写进 `.gitignore` | 否。提交下载或生成脚本，以及校验和 |
-| 本次运行结果 | 新生成的截图、压缩后的图片、测速报告 | 算中间文件，放 `.build/` 下的单独目录 | 否 |
-| 测试脚本 | 性能测试、截图对比 | `Scripts/` 或 `scripts/` | 是 |
-
-- 目录名沿用项目或语言的习惯，如 Go 的 `testdata/`，不强制改名。
-- 检查时重点找：未提交也未忽略的样本目录；放在 `.build/` 里的手写脚本和基线；提交了样本却没有测试使用。
-- 样本先确认来源、授权和隐私，再决定是否提交。用户的真实照片、密钥、日志不提交。
-- 更新标准结果是单独的操作，由用户确认。测试失败时，不能用新结果直接覆盖来让测试通过。
-
-## 修复原则
-
-- 只补缺的，不重写能用的脚本。已有 `build.sh` 时，`Makefile` 调用它。
-- 不更换已有的格式化工具。首次加入格式化时，先说明会改动多少文件，让用户决定是否全量格式化。
-- 首次全量格式化单独提交，不和其他改动混在一起。提交前重跑测试，并对比格式化前后的构建产物；有差异时逐处看清，确认行为没变。
-- 移动产物目录时，同步修改脚本、CI、README 和 `.gitignore`。
-- 打包到 `dist/` 为止，不增加安装命令。
-- 常用设置：Xcode 用 `-derivedDataPath .build/DerivedData`；Cargo 用 `build.target-dir = ".build/cargo"`；Tauri 见 [references/tauri.md](references/tauri.md)。
+- 🔴 必须修：没有统一命令、目录放错、打包失败、签名无效、缺锁文件、CI 有安全问题或不测试就发布，或者会让系统出现多个 App。
+- 🟡 建议修：不影响使用，只是不统一，包括格式化、文件名、版本来源、双语，以及 CI 与模板的其他差异。
+- 🗑️ 待删除：选中后还要确认具体路径。
